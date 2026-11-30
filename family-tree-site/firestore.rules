@@ -1,0 +1,56 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // True only for the signed-in owner of this tree.
+    function isOwner(treeId) {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/trees/$(treeId)).data.ownerUid == request.auth.uid;
+    }
+    function okText(v, max) {
+      return v is string && v.size() <= max;
+    }
+
+    // Data layout:
+    //   trees/{treeId}                 { ownerUid }
+    //   trees/{treeId}/people/{id}     person records (including positions and photos)
+    //   trees/{treeId}/settings/{id}   for example the light and dark backgrounds
+    //   trees/{treeId}/suggestions/{id}  what relatives send, waiting for approval
+    //
+    // The treeId is the secret in the share link. Nobody can list all trees,
+    // so a stranger cannot find yours without the link.
+    match /trees/{treeId} {
+      allow get: if true;
+      allow list: if request.auth != null && resource.data.ownerUid == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if isOwner(treeId);
+
+      match /people/{personId} {
+        allow read: if true;
+        allow write: if isOwner(treeId);
+      }
+
+      match /settings/{docId} {
+        allow read: if true;
+        allow write: if isOwner(treeId);
+      }
+
+      // Relatives can only CREATE a pending suggestion. They can never read, edit or delete.
+      match /suggestions/{suggestionId} {
+        allow read, update, delete: if isOwner(treeId);
+        allow create:
+          if request.resource.data.keys().hasAll(['type', 'target', 'name', 'status', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['type', 'target', 'name', 'born', 'bio', 'photo', 'by', 'status', 'createdAt'])
+          && request.resource.data.type in ['add_child', 'add_spouse', 'edit']
+          && request.resource.data.status == 'pending'
+          && request.resource.data.createdAt == request.time
+          && okText(request.resource.data.target, 40)
+          && okText(request.resource.data.name, 60) && request.resource.data.name.size() > 0
+          && okText(request.resource.data.get('born', ''), 4)
+          && okText(request.resource.data.get('bio', ''), 300)
+          && okText(request.resource.data.get('by', ''), 40)
+          && okText(request.resource.data.get('photo', ''), 60000);
+      }
+    }
+  }
+}
